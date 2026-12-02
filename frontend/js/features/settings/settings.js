@@ -62,15 +62,60 @@ class SettingsUIManager {
     }
 
     async init() {
+        // 分阶段隔离：任一子模块（主题编辑器、存储、WebDAV…）初始化失败，
+        // 都不能影响「设置按钮能打开弹窗」这一最基本的能力。
+        // 历史问题：initDOM/restoreSettings 中任何一处抛错都会让 bindEvents 不执行，
+        // 设置按钮永久失效且没有任何提示，用户只看到「点了没反应」。
         try {
             this.initDOM();
-            this.bindEvents();
-            await this.restoreSettings();
-
-            this.isInitialized = true;
         } catch (error) {
-            logger.error('Failed to initialize SettingsUIManager:', error);
+            this.reportError('DOM 初始化', error);
         }
+
+        try {
+            this.bindEvents();
+        } catch (error) {
+            this.reportError('事件绑定', error);
+        }
+
+        // 兜底入口：即使上面的绑定全部失败，点击齿轮仍能打开设置
+        this.bindFallbackEntry();
+
+        try {
+            await this.restoreSettings();
+        } catch (error) {
+            this.reportError('设置恢复', error);
+        }
+
+        this.isInitialized = true;
+    }
+
+    /** 统一的异常上报：既写日志也给出可见反馈，避免静默失败 */
+    reportError(stage, error) {
+        const message = error && error.message ? error.message : String(error);
+        try {
+            logger.error(`设置中心${stage}失败: ${message}`, error);
+        } catch (e) {
+            console.error(`设置中心${stage}失败: ${message}`, error);
+        }
+        this.initErrors = (this.initErrors || []).concat(`${stage}: ${message}`);
+    }
+
+    /**
+     * 事件委托兜底：绑定在 document 上，不依赖 init 是否成功。
+     * 使用 once 语义的标记避免重复处理（真实点击监听与委托可能同时触发）。
+     */
+    bindFallbackEntry() {
+        if (this._fallbackBound) return;
+        this._fallbackBound = true;
+        document.addEventListener('click', (event) => {
+            const target = event.target;
+            if (!target || typeof target.closest !== 'function') return;
+            if (!target.closest('#settings-btn')) return;
+            // 已有直接绑定且模块初始化成功时，交给原监听处理，避免打开两次
+            if (this._directBound && this.isInitialized) return;
+            this.openModal();
+        });
     }
 
     initDOM() {
@@ -110,14 +155,26 @@ class SettingsUIManager {
             this.smartKeyShow.style.outline = 'none';
         }
 
-        this.smartKeyShow.textContent = localStorage.getItem('todolist_shortcut') || this.smartKeyShow.textContent;
-        this.currentButtonKey = this.smartKeyShow.textContent;
-
-        this.initThemeColorEditor();
+        // 快捷键入口在个别构建/平台下可能缺失，缺失时不能用它阻断整个设置模块初始化
+        if (this.smartKeyShow) {
+            this.smartKeyShow.textContent = localStorage.getItem('todolist_shortcut')
+                || this.smartKeyShow.textContent;
+            this.currentButtonKey = this.smartKeyShow.textContent;
+        } else {
+            this.reportError('快捷键入口', new Error('缺少 #smart-key-show 节点'));
+        }
+        try {
+            this.initThemeColorEditor();
+        } catch (error) {
+            // 主题编辑器属于子模块，缺失时不应阻碍设置面板打开
+            this.reportError('主题配色初始化', error);
+        }
     }
 
     bindEvents() {
         this.settingsBtn?.addEventListener('click', () => this.openModal());
+        // 记录直接绑定是否成功，供 document 级兜底入口判断是否需要接管
+        this._directBound = !!this.settingsBtn;
 
         this.closeBtn?.addEventListener('click', () => this.closeModal());
 
@@ -177,45 +234,75 @@ class SettingsUIManager {
 
         this.shortcutToggle?.addEventListener('change', () => this.toggleShortcut());
 
-        this.bindThemeColorEvents();
+        try {
+            this.bindThemeColorEvents();
+        } catch (error) {
+            this.reportError('主题配色事件绑定', error);
+        }
     }
 
     async openModal() {
-        if (this.modal) {
-            // 上一次关闭动画可能尚未结束，重新打开时先清掉退场状态
-            this.modal.classList.remove('is-closing');
-            this.modal.style.display = 'flex';
-            this.modal.classList.add('show');
+        // 懒加载兜底：initDOM 失败时这里重新取一次，保证弹窗一定能出现
+        if (!this.modal) this.modal = document.getElementById('settings-modal');
+        if (!this.modal) {
+            this.reportError('打开设置', new Error('缺少 #settings-modal 节点'));
+            return;
+        }
 
-            await this.updateCurrentState();
+        // 上一次关闭动画可能尚未结束，重新打开时先清掉退场状态
+        this.modal.classList.remove('is-closing');
+        this.modal.style.display = 'flex';
+        this.modal.classList.add('show');
 
-            this.updateDataFileConfig();
+        // 状态刷新属于「锦上添花」：任一子模块失败都不允许影响弹窗展示，
+        // 否则用户会看到「点了没反应」或「空白设置页」
+        await this.updateCurrentStateSafely();
+        this.updateDataFileConfigSafely();
+    }
+
+    /** 逐项刷新设置项，单项失败仅记录，不中断其它项 */
+    async updateCurrentStateSafely() {
+        const steps = [
+            ['窗口置顶状态', () => this.updateWindowOnTopState()],
+            ['主题开关', () => BusinessUtils.ThemeManager.updateToggleButton(
+                BusinessUtils.ThemeManager.normalizeMode(BusinessUtils.ThemeManager.mode))],
+            ['语言开关', () => this.updateLanguageSwitchState()],
+            ['开机启动状态', () => this.updateAutoStartState()],
+            ['快捷键开关', () => this.updateShortcutToggleState()],
+            ['快捷键配置', () => this.updateShortcutConfig()],
+            ['主题配色编辑区', () => this.loadThemeColorEditor()]
+        ];
+        for (const [stage, run] of steps) {
+            try {
+                await run();
+            } catch (error) {
+                this.reportError(stage, error);
+            }
+        }
+    }
+
+    /** 存储路径展示：引导失败不影响设置面板其它部分 */
+    updateDataFileConfigSafely() {
+        try {
+            const result = this.updateDataFileConfig();
+            if (result && typeof result.catch === 'function') {
+                result.catch((error) => this.reportError('存储路径', error));
+            }
+        } catch (error) {
+            this.reportError('存储路径', error);
         }
     }
 
     closeModal() {
-        if (!this.modal) return;
+        if (!this.modal) this.modal = document.getElementById('settings-modal');
         // 关闭时恢复快捷按键显示，并一次性关闭所有弹窗
-        this.smartKeyShow.textContent = this.currentButtonKey;
+        if (this.smartKeyShow) this.smartKeyShow.textContent = this.currentButtonKey;
         this.closeAllModals();
     }
 
     async updateCurrentState() {
-        await this.updateWindowOnTopState();
-
-        // 模式由 ThemeManager 统一持有，这里只刷新展示
-        BusinessUtils.ThemeManager.updateToggleButton(
-            BusinessUtils.ThemeManager.normalizeMode(BusinessUtils.ThemeManager.mode));
-
-
-        this.updateLanguageSwitchState();
-
-        this.updateAutoStartState();
-
-        this.updateShortcutToggleState();
-        this.updateShortcutConfig();
-
-        this.loadThemeColorEditor();
+        // 兼容旧调用：统一走逐项隔离版本，避免子模块异常中断整轮刷新
+        await this.updateCurrentStateSafely();
     }
 
     updateLanguageSwitchState() {
