@@ -47,3 +47,6 @@ data/*.db
 *.exe
 *.app
 *.dmg
+# 运行时数据（首次启动自动生成）
+/todolist/
+/logs/

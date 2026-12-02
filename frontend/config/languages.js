@@ -463,6 +463,7 @@ const Languages = {
 
         // 关于
         about: "关于",
+        version: "版本",
         sourceCode: "源码地址",
         document: "相关文档",
         documentText: "TodoList功能介绍",
@@ -1003,6 +1004,7 @@ const Languages = {
 
         // 关于
         about: "About",
+        version: "Version",
         sourceCode: "Source Code",
         document: "Documentation",
         documentText: "Usage Guide",

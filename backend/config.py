@@ -6,7 +6,7 @@ from backend import APP_ROOT
 
 # 应用配置
 APP_NAME = "Todo List"
-APP_VERSION = "0.1.0-alpha"
+APP_VERSION = "1.0.0"
 APP_WIDTH = 1000
 APP_HEIGHT = 700
 APP_MIN_WIDTH = 800

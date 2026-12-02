@@ -41,6 +41,9 @@ async function loadPlatformInfo() {
                 _attachmentCaps = { ...DEFAULT_ATTACHMENT_CAPS, ...data.attachment };
             }
             logger.info(`运行平台: ${_isMobilePlatform ? '移动端' : '桌面端'}`);
+            // 版本号以后端为准，页面里的静态值只作兜底
+            const versionEl = document.getElementById('about-version');
+            if (versionEl && data.version) versionEl.textContent = `V${data.version}`;
         },
         onError: () => {
             _isMobilePlatform = false;

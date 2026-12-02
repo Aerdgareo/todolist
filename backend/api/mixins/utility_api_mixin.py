@@ -1,5 +1,6 @@
 # backend/api/mixins/utility_api_mixin.py
 from typing import Any, Dict, List, Optional
+from backend.config import APP_VERSION
 from backend.utils.response_wrapper import api_handler
 
 class UtilityApiMixin:
@@ -28,6 +29,7 @@ class UtilityApiMixin:
         return {
             'is_mobile': is_mobile,
             'platform': 'android' if is_mobile else 'desktop',
+            'version': APP_VERSION,
             'attachment': {
                 'file': True,
                 'link': True,
