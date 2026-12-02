@@ -203,7 +203,17 @@ class DatafileApiMixin:
 
         返回选中文件的基础信息（路径、名称、大小、是否图片），
         实际复制到存储目录会在保存任务时由后端完成。
+
+        Android 上不能用 pywebview 的 create_file_dialog（pywebview-android 未实现），
+        改走系统 SAF 选择器；选中内容会先落到应用缓存目录，再返回普通文件路径，
+        与桌面端保持同一套后续流程。
         """
+        if getattr(self, 'is_android', False):
+            from backend.platforms.impl.mobile.android_file_picker import (
+                get_android_file_picker,
+            )
+            return get_android_file_picker().pick_files()
+
         import webview
         active_window = webview.active_window()
         selected = active_window.create_file_dialog(

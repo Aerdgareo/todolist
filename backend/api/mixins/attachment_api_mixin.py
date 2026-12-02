@@ -318,6 +318,45 @@ class AttachmentApiMixin:
             raise ValidationError("未启用云端同步，无法获取下载地址")
         return {'type': 'file', 'url': url, 'name': att.get('name')}
 
+    @api_handler
+    def get_attachment_preview(self, attachment_id: str,
+                               max_bytes: int = 6 * 1024 * 1024) -> Dict[str, Any]:
+        """获取图片附件的内联预览数据（data URL）
+
+        移动端无法像桌面端那样「交给系统默认程序打开」：Android WebView 既不能
+        用 file:// 读取应用私有目录，也不适合为每个附件引入 FileProvider。
+        因此图片类附件改为读成 base64 直接交给前端渲染缩略图/大图，非图片类型
+        仍由用户通过云端同步在桌面端查看。
+        """
+        att = self.db.get_attachment(attachment_id)
+        if not att:
+            raise NotFoundError("附件不存在")
+        if att.get('type') != TYPE_FILE:
+            raise ValidationError("仅实体文件支持预览")
+        if not att.get('isImage'):
+            raise ValidationError("该附件不是图片，无法预览")
+
+        local_file = self._locate_local_attachment_file(att)
+        if not local_file:
+            raise AttachmentError("本地附件文件不存在")
+
+        size = local_file.stat().st_size
+        if size > max_bytes:
+            raise ValidationError(
+                f"图片超过 {max_bytes // (1024 * 1024)}MB，无法预览")
+
+        import base64
+        import mimetypes
+
+        mime = att.get('mimeType') or mimetypes.guess_type(att.get('name') or '')[0] \
+            or 'application/octet-stream'
+        encoded = base64.b64encode(local_file.read_bytes()).decode('ascii')
+        return {
+            'dataUrl': f'data:{mime};base64,{encoded}',
+            'name': att.get('name'),
+            'size': size,
+        }
+
     # ==================== 辅助方法 ====================
 
     def _locate_local_attachment_file(self, att: Dict[str, Any]) -> Optional[Path]:
