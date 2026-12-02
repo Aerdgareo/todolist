@@ -1,0 +1,263 @@
+# backend/api/mixins/task_api_mixin.py
+from datetime import date, datetime
+from typing import Any, Dict, List, Optional, Union
+from backend.features.recurrence import (
+    END_COUNT,
+    MODE_CRON,
+    PREVIEW_OCCURRENCE_LIMIT,
+    normalize_rule,
+    preview_occurrences,
+    validate_rule,
+)
+from backend.utils.response_wrapper import api_handler
+from backend.utils.api_errors import NotFoundError, ValidationError
+from backend.utils.auto_sync import auto_sync
+
+
+def _parse_start_date(value: Any) -> Optional[date]:
+    """解析周期起始日期（只取日期部分，时间由规则决定）。"""
+    if not value:
+        return None
+    text = str(value).strip()
+    if 'T' in text:
+        text = text.split('T')[0]
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        return None
+
+
+def validate_due_date(task_data: Union[Dict[str, Any], str]) -> Dict[str, Union[bool, str]]:
+    """校验截止时间（完全拷贝原方法）"""
+    if isinstance(task_data, dict):
+        due_date_str = task_data.get('dueDate')
+        if not due_date_str:
+            return {'valid': True, 'message': ''}
+    else:
+        due_date_str = task_data
+
+    if not due_date_str:
+        return {'valid': True, 'message': ''}
+
+    try:
+        due_date = datetime.fromisoformat(due_date_str)
+        now = datetime.now()
+        if due_date < now:
+            return {'valid': False, 'message': '截止时间不能早于当前时间'}
+        return {'valid': True, 'message': ''}
+    except ValueError:
+        return { 'valid': False, 'message': '截止时间格式无效'}
+
+
+def normalize_due_date(due_date: Optional[str]) -> Union[datetime, Optional[str]]:
+    """将截止时间统一解析为时间对象，便于比较；无法解析时返回原值"""
+    if not due_date:
+        return None
+    try:
+        return datetime.fromisoformat(due_date)
+    except (ValueError, TypeError):
+        return due_date
+
+class TaskApiMixin:
+    """任务核心操作 Mixin"""
+
+    @api_handler
+    @auto_sync
+    def add_todo(self, task_data: Dict[str, Any]) -> Dict[str, Any]:
+        """添加新任务"""
+        validation_result = validate_due_date(task_data)
+        if not validation_result['valid']:
+            raise ValidationError(f'{validation_result["message"]}')
+
+        # 用 .get 取值：payload 缺字段时不该在添加任务时抛 KeyError
+        due_date_value = task_data.get('dueDate')
+        if due_date_value and self.is_android:
+            target_time = datetime.fromisoformat(due_date_value).timestamp() * 1000
+            self.service.add_task_reminder_to_calendar(
+                task_data.get('title'), task_data.get('description'), target_time)
+        task = self.db.add_task(task_data)
+        # 处理附件（实体文件会被复制到存储目录）
+        self._sync_task_attachments(task.get('id'), task_data.get('attachments'))
+        return task
+
+    @api_handler
+    def get_todos(self, task_filter: Optional[Dict[str, Any]] = None,
+                  page: int = 1, page_size: int = 10) -> Dict[str, Any]:
+        """分页获取任务，支持多种筛选条件。
+
+        task_filter 为筛选条件对象（见 backend.database.query.TaskFilter），
+        可用键（camelCase，未列出的键会被忽略）：
+            categoryId / status / priority / dueDateFilter / year / month
+            searchQuery / dueDate / dueDateFrom / dueDateTo
+
+        其中 searchQuery 的标签 / 父任务 / 普通文本三种语义由
+        backend.database.query 解析层统一处理，多条件之间为 AND：
+            结构化（推荐）: {'tags': [{'id','name'}], 'keywords': [...],
+                            'parent': {'id','name'}, 'anyTag': True}
+            字符串（兼容）: '#标签;关键词' / '>父任务名' / '#'
+        """
+        return self.db.get_tasks_paginated(task_filter, page=page, page_size=page_size)
+
+    @api_handler
+    def get_timeline_tasks(self, task_filter: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """时间轴视图取数（不分页，只回传卡片所需字段）。
+
+        task_filter 与 get_todos 完全同一套（键名与语义见 get_todos 说明），
+        区别仅在于：不做分页（时间轴按截止时间区间取数，区间本身就是上限），
+        且返回体只有 id / title / dueDate / completed / isRecurring / parentTaskId。
+        """
+        return self.db.get_timeline_tasks(task_filter)
+
+    @api_handler
+    def get_calendar_tasks(self, task_filter: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """日历视图取数（不分页，只回传月历格所需字段）。
+
+        筛选语义与 get_todos 一致（分类 / 优先级 / 状态 / 搜索 chips），
+        由前端把当前生效的筛选条件一起传进来，保证月历与列表口径一致。
+        """
+        return self.db.get_calendar_tasks(task_filter)
+
+    @api_handler
+    def get_task_due_years(self) -> List[str]:
+        """导出年份下拉：有截止时间的任务覆盖的年份，已去重、按降序返回。"""
+        return self.db.get_task_due_years()
+
+    @api_handler
+    def get_task_page(self, task_id: str, task_filter: Optional[Dict[str, Any]] = None,
+                      page_size: int = 10) -> Optional[int]:
+        """定位任务在当前筛选条件下的页码（从1开始）。
+
+        task_filter 与 get_todos 完全同一套（键名与语义见 get_todos 说明），
+        保证「列表看到的分页」与「定位到的分页」永远一致。
+
+        用于快捷键等外部入口新建任务后，把主窗口列表自动翻到新任务所在页；
+        任务被当前筛选条件排除时返回 None。
+        """
+        return self.db.get_task_page(task_id, task_filter, page_size=page_size)
+
+    @api_handler
+    def get_todo(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """获取单个任务"""
+        return self.db.get_task(task_id)
+
+    def _refresh_due_date_reminder(self, task_id: str, old_task: Optional[Dict[str, Any]],
+                                   new_due_date: Optional[str]) -> None:
+        """截止时间发生变化时刷新到期提醒，避免到期后不再提醒
+
+        桌面端：清除已提醒标记，使其在新的截止时间再次弹窗；
+        移动端：同步调整系统日历中的提醒时间。
+        """
+        old_due_date = (old_task or {}).get('dueDate')
+        # 统一按时间对象比较，避免「10:30」与「10:30:00」这类格式差异导致误判
+        if normalize_due_date(old_due_date) == normalize_due_date(new_due_date):
+            return
+        try:
+            self.service.refresh_task_reminder(task_id, new_due_date, old_due_date)
+        except Exception as e:
+            self.get_logger.error(f"刷新任务到期提醒失败: {e}")
+
+    @api_handler
+    @auto_sync
+    def update_todo(self, task_id: str, task_data: Dict[str, Any]) -> Dict[str, Any]:
+        """更新任务"""
+        validation_result = validate_due_date(task_data)
+        if not validation_result['valid']:
+            raise ValidationError(f'{validation_result["message"]}')
+        old_task = self.db.get_task(task_id)
+        result = self.db.update_task(task_id, task_data)
+        # 同步附件（新增/修改/删除）
+        self._sync_task_attachments(task_id, task_data.get('attachments'))
+        # 截止时间变更后刷新提醒，确保新截止时间到期时能弹窗
+        self._refresh_due_date_reminder(task_id, old_task, task_data.get('dueDate'))
+        return result
+
+    @api_handler
+    @auto_sync
+    def delete_todo(self, task_id: str, delete_all: bool = False) -> None:
+        """删除任务"""
+        # 用户确认删除后，先清理附件记录与实体文件
+        try:
+            if delete_all:
+                for tid in self.db.get_recurring_family_ids(task_id):
+                    self._cleanup_task_attachments(tid)
+            else:
+                self._cleanup_task_attachments(task_id)
+        except Exception as e:
+            self.get_logger.error(f"清理任务附件失败: {e}")
+
+        self.db.delete_task(task_id, delete_all)
+
+    @api_handler
+    @auto_sync
+    def add_recurring_todo(self, task_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """添加周期性任务
+
+        周期由 ``recurrenceRule`` 描述（普通模式：每天 / 每周 / 每月 / 每年；Cron 模式）。
+        传入的 ``dueDate`` 只取日期部分作为周期起始日，具体提醒时间点由规则决定。
+        """
+        rule = normalize_rule(task_data.get('recurrenceRule'))
+
+        # 周期起始日期：只需校验日期不早于今天（时间点由规则决定，可能已早于当前时刻）
+        start_date = _parse_start_date(task_data.get('dueDate'))
+        if start_date is None:
+            raise ValidationError('周期性任务必须设置起始日期')
+        if start_date < datetime.now().date():
+            raise ValidationError('周期起始日期不能早于今天')
+
+        ok, message = validate_rule(rule)
+        if not ok:
+            raise ValidationError(message)
+
+        # recurrence_type / count 为兼容旧数据与列表展示保留的摘要字段
+        task_data['recurrenceType'] = MODE_CRON if rule.get('mode') == MODE_CRON else rule.get('freq')
+        task_data['recurrenceCount'] = (
+            rule.get('count') if rule.get('endType') == END_COUNT else None)
+
+        result = self.db.create_recurring_tasks(task_data)
+        for task in result:
+            if task.get('dueDate') and self.is_android:
+                target_time = datetime.fromisoformat(task['dueDate']).timestamp() * 1000
+                self.service.add_task_reminder_to_calendar(task['title'], task['description'], target_time)
+        # 附件挂在周期性任务的父任务上
+        if result:
+            self._sync_task_attachments(result[0].get('id'), task_data.get('attachments'))
+        return result
+
+    @api_handler
+    def preview_recurring_occurrences(self, start_date: str, recurrence_rule: Dict[str, Any],
+                                      limit: int = PREVIEW_OCCURRENCE_LIMIT) -> List[str]:
+        """预览周期性任务接下来会产生的提醒时间（ISO 字符串列表，升序）
+
+        用于在保存前把规则的实际效果展示给用户。
+        """
+        parsed_start = _parse_start_date(start_date)
+        if parsed_start is None:
+            raise ValidationError('请先选择周期起始日期')
+
+        rule = normalize_rule(recurrence_rule)
+        ok, message = validate_rule(rule)
+        if not ok:
+            raise ValidationError(message)
+
+        return preview_occurrences(parsed_start, rule, limit=limit)
+
+    @api_handler
+    @auto_sync
+    def toggle_todo(self, task_id: str) -> Dict[str, Any]:
+        """切换任务完成状态
+
+        习惯类周期任务在「标记完成」时按规则续建下一条待办，
+        保证同一时刻只有一条未完成实例。
+        """
+        task = self.db.get_task(task_id)
+        if not task:
+            raise NotFoundError('Task not found')
+        # 只提交变更字段：避免回灌整份任务（含 tags）触发无必要的标签重写
+        result = self.db.update_task(task_id, {'completed': not task['completed']})
+        # 由未完成 -> 完成时才续建；重新开启不产生新任务
+        if not task['completed']:
+            self.db.create_next_habit_task(task_id)
+        return result
+
+    # 顶部统计条指标已并入 get_task_statistics 的 overview 字段：
+    # 两者都基于同一份全量任务计算，拆成两个接口会让顶部条每次刷新都多一次全量加载。
