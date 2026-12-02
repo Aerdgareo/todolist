@@ -20,7 +20,8 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / 'src'
+# 兼容两种目录布局：本工作副本（项目在 src/ 下）与仓库根目录（项目即根）
+SRC = ROOT / 'src' if (ROOT / 'src' / 'backend').is_dir() else ROOT
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(SRC / 'backend'))
 
@@ -34,6 +35,13 @@ from backend.api.mixins.attachment_api_mixin import AttachmentApiMixin  # noqa: 
 
 WORK_DIR = Path(tempfile.mkdtemp(prefix='todo_attach_'))
 os.chdir(WORK_DIR)
+
+# 应用的数据根目录由平台层按代码目录推导（<code dir>/todolist），与 cwd 无关。
+# 测试结束后清理掉本次运行产生的目录，避免把运行时产物留在仓库里。
+_STORAGE_ROOT = SRC / 'todolist'
+_LOG_DIR = SRC / 'logs'
+_STORAGE_ROOT_PREEXISTED = _STORAGE_ROOT.exists()
+_LOG_DIR_PREEXISTED = _LOG_DIR.exists()
 
 
 def make_png(path: Path, size: int = 32) -> Path:
@@ -122,5 +130,18 @@ def main() -> None:
     print('\n全部用例通过')
 
 
+def _cleanup() -> None:
+    import shutil
+
+    if not _STORAGE_ROOT_PREEXISTED:
+        shutil.rmtree(_STORAGE_ROOT, ignore_errors=True)
+    if not _LOG_DIR_PREEXISTED:
+        shutil.rmtree(_LOG_DIR, ignore_errors=True)
+    shutil.rmtree(WORK_DIR, ignore_errors=True)
+
+
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    finally:
+        _cleanup()

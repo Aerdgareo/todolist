@@ -17,7 +17,8 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / 'src'
+# 兼容两种目录布局：本工作副本（项目在 src/ 下）与仓库根目录（项目即根）
+SRC = ROOT / 'src' if (ROOT / 'src' / 'backend').is_dir() else ROOT
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(SRC / 'backend'))
 
