@@ -1698,3 +1698,42 @@
     font-size: var(--font-size-sm);
     padding: 2px 0;
 }
+/* ==================== 附件图片预览（移动端） ==================== */
+/* 移动端没有「用系统程序打开」的能力，图片附件改为内联全屏预览 */
+.attachment-preview-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: rgba(0, 0, 0, 0.85);
+    padding: var(--spacing-lg);
+}
+
+.attachment-preview-image {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border-radius: var(--border-radius-md);
+    box-shadow: var(--shadow-lg);
+}
+
+.attachment-preview-close {
+    position: absolute;
+    top: var(--spacing-lg);
+    right: var(--spacing-lg);
+    width: 36px;
+    height: 36px;
+    border: none;
+    border-radius: 50%;
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #fff;
+    font-size: 22px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.attachment-preview-close:hover {
+    background-color: rgba(255, 255, 255, 0.3);
+}

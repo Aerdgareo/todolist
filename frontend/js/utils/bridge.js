@@ -20,16 +20,31 @@ function detectOS() {
 // 前端据此限制依赖本地文件能力的附件操作，避免用屏幕宽度误判窄窗口桌面端
 let _isMobilePlatform = false;
 
+// 平台能力矩阵：默认按桌面端全能力假设，接口失败时不会误伤桌面功能
+// （移动端的限制始终由后端在需要时返回明确错误，前端只负责提示）
+const DEFAULT_ATTACHMENT_CAPS = {
+    file: true,
+    link: true,
+    folder: true,
+    open_local: true
+};
+let _attachmentCaps = { ...DEFAULT_ATTACHMENT_CAPS };
+
 // 启动时拉取一次并缓存；失败时保守按桌面端处理，保证桌面端功能不受影响
 async function loadPlatformInfo() {
     await apiCall({
         apiMethod: 'get_platform_info',
         onSuccess: (response) => {
-            _isMobilePlatform = !!(response && response.data && response.data.is_mobile);
+            const data = (response && response.data) || {};
+            _isMobilePlatform = !!data.is_mobile;
+            if (data.attachment && typeof data.attachment === 'object') {
+                _attachmentCaps = { ...DEFAULT_ATTACHMENT_CAPS, ...data.attachment };
+            }
             logger.info(`运行平台: ${_isMobilePlatform ? '移动端' : '桌面端'}`);
         },
         onError: () => {
             _isMobilePlatform = false;
+            _attachmentCaps = { ...DEFAULT_ATTACHMENT_CAPS };
             logger.warning('获取运行平台信息失败，按桌面端处理');
         }
     });
@@ -38,6 +53,11 @@ async function loadPlatformInfo() {
 
 function isMobilePlatform() {
     return _isMobilePlatform;
+}
+
+// 附件能力查询：能力由后端下发，前端不再按「是否移动端」硬编码分支
+function attachmentCapabilities() {
+    return _attachmentCaps;
 }
 
 // 加载pywebview的api

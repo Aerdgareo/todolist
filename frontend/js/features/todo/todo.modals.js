@@ -175,7 +175,7 @@ Object.assign(TodoManager.prototype, {
 
         // 附件：复制任务时按源任务重建（后端各自生成副本），普通新建则清空。
         // 移动端一律走 reset（内部置为只读），带附件的复制已由 copyTask 提前拦截，这里是兜底
-        if (!Utils.isMobilePlatform() && sourceTask) this.attachmentManager?.loadCopyFromTask(sourceTask);
+        if (sourceTask) this.attachmentManager?.loadCopyFromTask(sourceTask);
         else this.attachmentManager?.reset();
 
         Utils.ModalManager.show('task-modal');
@@ -439,14 +439,8 @@ Object.assign(TodoManager.prototype, {
             return;
         }
 
-        // 移动端不支持附件操作，复制出来的新任务不会带附件，直接拦在打开弹窗之前
-        if (Utils.isMobilePlatform() && (task.attachments || []).length > 0) {
-            Utils.showToast(
-                window.languageManager.getText('mobileCopyTaskWithAttachmentUnsupported', '移动端不支持复制带附件的任务，请在桌面端操作'),
-                'warning'
-            );
-            return;
-        }
+        // 移动端同样支持复制带附件的任务：附件由后端按 copyFrom 复制一份实体文件，
+        // 不会与原任务共用（见 AttachmentManager.loadCopyFromTask）
 
         await this.showAddTaskModal({ sourceTask: task });
         Utils.showToast(
@@ -466,15 +460,8 @@ Object.assign(TodoManager.prototype, {
             return;
         }
 
-        // 移动端不支持附件操作，带附件的任务编辑后附件会被静默清空，直接拦在打开弹窗之前
-        if (Utils.isMobilePlatform() && (task.attachments || []).length > 0) {
-            Utils.showToast(
-                window.languageManager.getText('mobileEditTaskWithAttachmentUnsupported', '移动端不支持编辑带附件的任务，请在桌面端操作'),
-                'warning'
-            );
-            return;
-        }
-        
+        // 附件在编辑时会以 id 原样回传，不会被清空（见 AttachmentManager.getAttachments）
+
         this.setTaskModalMode('edit');
         this.taskForm.dataset.editingId = taskId;
 
@@ -857,14 +844,12 @@ Object.assign(TodoManager.prototype, {
         const task = this.tasks.find(t => t.id === taskId);
         if (!task) return;
 
-        // 移动端不能操作附件，删除会连带删掉附件文件，先拦住避免误删
-        if (Utils.isMobilePlatform() && (task.attachments || []).length > 0) {
-            Utils.showToast(
-                window.languageManager.getText('mobileDeleteTaskWithAttachmentUnsupported', '移动端不支持删除带附件的任务，请在桌面端操作'),
-                'warning'
-            );
-            return;
-        }
+        // 删除任务会连带删除其附件实体文件，确认文案里需要明确告知，
+        // 避免用户在移动端批量清理时误删已经上传的附件
+        const attachmentCount = (task.attachments || []).length;
+        const attachmentHint = attachmentCount > 0
+            ? `\n该任务的 ${attachmentCount} 个附件也会一并删除。`
+            : '';
 
         // 检查是否有子任务
         let checkChildrenFailed = false;
@@ -892,7 +877,7 @@ Object.assign(TodoManager.prototype, {
         } else {
             // 普通任务删除确认
             Utils.confirmDialog(
-                `确定要删除任务"${task.title}"吗？\n此操作无法撤销。`,
+                `确定要删除任务"${task.title}"吗？${attachmentHint}\n此操作无法撤销。`,
                 async () => {
                     await this.performDelete(taskId, false);
                 }

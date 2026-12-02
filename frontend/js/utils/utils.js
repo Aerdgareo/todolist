@@ -113,6 +113,7 @@ window.Utils = {
     detectOS,
     loadPlatformInfo,
     isMobilePlatform,
+    attachmentCapabilities,
     loadPywebviewApi,
     apiCall,
     animateNumber,

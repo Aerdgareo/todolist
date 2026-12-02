@@ -16,11 +16,25 @@ class UtilityApiMixin:
 
     @api_handler
     def get_platform_info(self) -> Dict[str, Any]:
-        """获取运行平台信息
+        """获取运行平台信息与能力矩阵
 
-        移动端（Android）没有本地文件选择/打开能力，前端据此限制附件相关操作。
+        attachment 描述当前平台对附件能力的支持程度，前端据此决定按钮是否可用：
+        - file        选择本地文件上传（Android 走 SAF，桌面端走系统对话框）
+        - link        添加在线链接
+        - folder      关联本地文件夹（Android 无稳定绝对路径语义，不支持）
+        - open_local  用系统默认程序打开本地文件（Android 无此能力，图片改为内联预览）
         """
-        return {'is_mobile': bool(getattr(self, 'is_android', False))}
+        is_mobile = bool(getattr(self, 'is_android', False))
+        return {
+            'is_mobile': is_mobile,
+            'platform': 'android' if is_mobile else 'desktop',
+            'attachment': {
+                'file': True,
+                'link': True,
+                'folder': not is_mobile,
+                'open_local': not is_mobile,
+            },
+        }
 
     @api_handler
     def log(self, level: str, message: str, source: str = 'frontend') -> None:

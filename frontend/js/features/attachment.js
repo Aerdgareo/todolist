@@ -10,19 +10,25 @@ class AttachmentManager {
         // items: 已存在附件(含 id) 或 待新增附件(含 tempId)
         this.items = [];
         this._tempSeq = 0;
-        // 移动端（Android）没有本地文件选择/打开能力，表单里的附件区域整体只读
-        this.readonly = false;
         this.cacheDomRefs();
         this.bindEvents();
     }
 
-    // 移动端：附件不可增删，只能提示到桌面端操作
     isMobile() {
         return typeof Utils.isMobilePlatform === 'function' ? Utils.isMobilePlatform() : false;
     }
 
-    // 移动端拦截统一入口：返回 true 表示已提示，调用方直接放弃后续操作
-    blockOnMobile(messageKey, fallback) {
+    // 附件能力由后端下发（见 get_platform_info），前端不按平台硬编码：
+    // 桌面端四项全开；Android 端支持上传文件/链接，不支持关联文件夹与本地打开
+    caps() {
+        const fallback = { file: true, link: true, folder: true, open_local: true };
+        return (typeof Utils.attachmentCapabilities === 'function'
+            ? Utils.attachmentCapabilities()
+            : fallback) || fallback;
+    }
+
+    // 能力不可用时统一提示，返回 true 表示已拦截
+    blockUnsupported(messageKey, fallback) {
         Utils.showToast(this.getText(messageKey, fallback), 'warning');
         return true;
     }
@@ -34,7 +40,6 @@ class AttachmentManager {
     cacheDomRefs() {
         this.listEl = document.getElementById('attachment-list');
         this.countEl = document.getElementById('attachment-count');
-        this.mobileNoticeEl = document.getElementById('attachment-mobile-notice');
         this.addFileBtn = document.getElementById('attachment-add-file-btn');
         this.addLinkBtn = document.getElementById('attachment-add-link-btn');
         this.addFolderBtn = document.getElementById('attachment-add-folder-btn');
@@ -68,18 +73,10 @@ class AttachmentManager {
     reset() {
         this.items = [];
         this._tempSeq = 0;
-        // 移动端不支持附件操作：新建（含复制）一律只读
-        this.setReadonly(this.isMobile());
-    }
-
-    // 切换表单附件区域的只读态（移动端只读，桌面端可编辑）
-    setReadonly(readonly) {
-        this.readonly = !!readonly;
         this.renderFormList();
     }
 
     loadFromTask(task) {
-        this.readonly = false;
         this.items = (task && task.attachments ? task.attachments : []).map(att => ({
             id: att.id,
             type: att.type,
@@ -97,7 +94,6 @@ class AttachmentManager {
     // 保存时后端按 copyFrom 生成新记录，并复制一份实体文件，避免两个任务共用同一份附件
     // （共用会导致删除其中一个任务时，另一个任务的附件被一并删掉）。
     loadCopyFromTask(task) {
-        this.readonly = false;
         this._tempSeq = 0;
         this.items = (task && task.attachments ? task.attachments : []).map(att => ({
             copyFrom: att.id,
@@ -115,13 +111,14 @@ class AttachmentManager {
     }
 
     removeItem(key) {
-        if (this.readonly && this.blockOnMobile('mobileAttachmentUnsupported', '移动端不支持操作附件，如需配置附件请在桌面端操作')) return;
         this.items = this.items.filter(item => this._itemKey(item) !== key);
         this.renderFormList();
     }
 
     async addFiles() {
-        if (this.readonly && this.blockOnMobile('mobileAttachmentUnsupported', '移动端不支持操作附件，如需配置附件请在桌面端操作')) return;
+        if (!this.caps().file) {
+            return this.blockUnsupported('attachmentUploadUnsupported', '当前平台不支持选择文件');
+        }
         if (this.items.length >= ATTACHMENT_MAX_COUNT) {
             Utils.showToast(this.getText('attachmentMaxReached', '最多只能添加 {count} 个附件').replace('{count}', ATTACHMENT_MAX_COUNT), 'warning');
             return;
@@ -155,13 +152,15 @@ class AttachmentManager {
             onError: (error) => {
                 // 用户取消选择属于正常操作，不提示错误；其余失败要让用户知道
                 if (error?.code === 'CANCELLED') return;
-                Utils.showToast(this.getText('attachmentSelectFailed', '选择附件失败'), 'error');
+                Utils.showToast(error?.message || this.getText('attachmentSelectFailed', '选择附件失败'), 'error');
             }
         });
     }
 
     async addFolder() {
-        if (this.readonly && this.blockOnMobile('mobileAttachmentUnsupported', '移动端不支持操作附件，如需配置附件请在桌面端操作')) return;
+        if (!this.caps().folder) {
+            return this.blockUnsupported('folderAddUnsupportedOnMobile', '移动端不支持关联文件夹');
+        }
         if (this.items.length >= ATTACHMENT_MAX_COUNT) {
             Utils.showToast(this.getText('attachmentMaxReached', '最多只能添加 {count} 个附件').replace('{count}', ATTACHMENT_MAX_COUNT), 'warning');
             return;
@@ -194,7 +193,9 @@ class AttachmentManager {
     }
 
     openLinkModal() {
-        if (this.readonly && this.blockOnMobile('mobileAttachmentUnsupported', '移动端不支持操作附件，如需配置附件请在桌面端操作')) return;
+        if (!this.caps().link) {
+            return this.blockUnsupported('attachmentLinkUnsupported', '当前平台不支持添加链接');
+        }
         if (this.items.length >= ATTACHMENT_MAX_COUNT) {
             Utils.showToast(this.getText('attachmentMaxReached', '最多只能添加 {count} 个附件').replace('{count}', ATTACHMENT_MAX_COUNT), 'warning');
             return;
@@ -233,11 +234,11 @@ class AttachmentManager {
     renderFormList() {
         if (!this.listEl) return;
 
+        const caps = this.caps();
         if (this.items.length === 0) {
             this.listEl.innerHTML = `<div class="attachment-empty">${this.getText('attachmentEmpty', '暂无附件')}</div>`;
         } else {
-            // 移动端只读：不渲染删除按钮，只展示已有的附件信息
-            const removeBtn = item => this.readonly ? '' : `
+            const removeBtn = item => `
                         <button type="button" class="attachment-remove" data-key="${this._itemKey(item)}" title="${this.getText('delete', '删除')}">&times;</button>`;
             this.listEl.innerHTML = this.items.map(item => {
                 const icon = this._itemIcon(item);
@@ -256,19 +257,22 @@ class AttachmentManager {
         if (this.countEl) {
             this.countEl.textContent = `${this.items.length}/${ATTACHMENT_MAX_COUNT}`;
         }
-        // 移动端只读时所有操作按钮一并禁用，避免给用户可点的错觉
-        const disabled = this.readonly || this.items.length >= ATTACHMENT_MAX_COUNT;
-        if (this.addFileBtn) this.addFileBtn.disabled = disabled;
-        if (this.addLinkBtn) this.addLinkBtn.disabled = disabled;
-        if (this.addFolderBtn) this.addFolderBtn.disabled = disabled;
-        if (this.mobileNoticeEl) {
-            this.mobileNoticeEl.style.display = this.readonly ? 'block' : 'none';
-        }
+        // 能力不足的入口直接隐藏，避免给用户「可点但点了报错」的错觉
+        const full = this.items.length >= ATTACHMENT_MAX_COUNT;
+        const toggleEntry = (btn, supported, title) => {
+            if (!btn) return;
+            btn.disabled = full || !supported;
+            btn.style.display = supported ? '' : 'none';
+            if (title) btn.title = title;
+        };
+        toggleEntry(this.addFileBtn, caps.file);
+        toggleEntry(this.addLinkBtn, caps.link);
+        toggleEntry(this.addFolderBtn, caps.folder,
+            caps.folder ? '' : this.getText('folderAddUnsupportedOnMobile', '移动端不支持关联文件夹'));
     }
 
     getAttachments() {
-        // 移动端只读态下不提交任何附件，避免保存出无法在移动端管理的任务
-        if (this.readonly) return [];
+        // 始终回传完整列表：编辑任务时若丢弃已有附件，后端同步会把它当作「已移除」并删除
         return this.items.map(item => {
             if (item.id) {
                 return {
@@ -321,8 +325,8 @@ class AttachmentManager {
 
     buildDetailHtml(task) {
         const attachments = task && task.attachments ? task.attachments : [];
-        // 移动端没有打开本地文件/文件夹的能力：只展示附件信息，不渲染可点击的链接
-        const viewOnly = this.isMobile();
+        // 无本地打开能力时（移动端）只有图片仍可点：走内联预览，其余仅展示信息
+        const canOpenLocal = this.caps().open_local;
         let inner;
         if (attachments.length === 0) {
             inner = `<span style="color: var(--text-secondary);">${this.getText('noTaskAttachments', '无附件')}</span>`;
@@ -332,7 +336,8 @@ class AttachmentManager {
                     ? ` <span class="attachment-size">(${this.formatSize(att.size)})</span>` : '';
                 const icon = `<span class="attachment-item-icon">${this._itemIcon(att)}</span>`;
                 const name = `<span class="detail-attachment-name">${Utils.escapeHtml(att.name)}</span>${sizeText}`;
-                if (viewOnly) {
+                const clickable = canOpenLocal || (att.type === 'file' && att.isImage) || att.type === 'link';
+                if (!clickable) {
                     return `
                     <div class="detail-attachment-item">${icon}${name}</div>
                 `;
@@ -356,8 +361,6 @@ class AttachmentManager {
     }
 
     bindDetailEvents(task) {
-        // 移动端详情里的附件只展示信息，不绑定打开行为
-        if (this.isMobile()) return;
         const attachments = task && task.attachments ? task.attachments : [];
         document.querySelectorAll('.detail-attachment-link[data-attachment-id]').forEach(el => {
             el.onclick = () => {
@@ -368,14 +371,22 @@ class AttachmentManager {
     }
 
     openAttachment(att) {
-        // 统一兜底：移动端一律不允许打开附件（详情页与列表入口共用此入口）
-        if (this.isMobile() && this.blockOnMobile('mobileAttachmentViewOnly', '移动端不支持打开附件，请在桌面端查看')) return;
         if (att.type === 'link') {
             this.openExternal(att);
             return;
         }
         if (att.type === 'folder') {
             this.openFolder(att);
+            return;
+        }
+        // 移动端没有「用系统程序打开本地文件」的能力：
+        // 图片改为内联预览，其它类型提示通过同步在桌面端查看
+        if (!this.caps().open_local) {
+            if (att.isImage) {
+                this.previewImage(att);
+            } else {
+                this.openRemoteOrHint(att);
+            }
             return;
         }
         // 由后端统一判断访问模式：
@@ -445,6 +456,63 @@ class AttachmentManager {
                     apiArgs: [att.id],
                     onError: () => Utils.showToast(this.getText('attachmentRevealFailed', '无法打开文件所在目录'), 'error')
                 });
+            }
+        });
+    }
+
+    // 移动端图片预览：由后端读成 data URL，前端用轻量遮罩层展示
+    previewImage(att) {
+        Utils.apiCall({
+            apiMethod: 'get_attachment_preview',
+            apiArgs: [att.id],
+            onSuccess: (response) => {
+                const dataUrl = response && response.data && response.data.dataUrl;
+                if (dataUrl) {
+                    this.showImageOverlay(dataUrl, att.name);
+                } else {
+                    Utils.showToast(this.getText('attachmentOpenFailed', '打开附件失败'), 'error');
+                }
+            },
+            onError: (error) => {
+                Utils.showToast(error?.message || this.getText('attachmentOpenFailed', '打开附件失败'), 'error');
+            }
+        });
+    }
+
+    showImageOverlay(dataUrl, name) {
+        document.getElementById('attachment-preview-overlay')?.remove();
+        const overlay = document.createElement('div');
+        overlay.id = 'attachment-preview-overlay';
+        overlay.className = 'attachment-preview-overlay';
+        overlay.innerHTML = `
+            <button type="button" class="attachment-preview-close" title="${this.getText('close', '关闭')}">&times;</button>
+            <img class="attachment-preview-image" alt="${Utils.escapeHtml(name || '')}">
+        `;
+        overlay.querySelector('img').src = dataUrl;
+        overlay.addEventListener('click', (event) => {
+            // 点击遮罩空白处或关闭按钮都退出预览
+            if (event.target === overlay || event.target.classList.contains('attachment-preview-close')) {
+                overlay.remove();
+            }
+        });
+        document.body.appendChild(overlay);
+    }
+
+    // 无本地打开能力且非图片：已启用同步则给出云端地址，否则明确告知查看方式
+    openRemoteOrHint(att) {
+        Utils.apiCall({
+            apiMethod: 'get_attachment_download_url',
+            apiArgs: [att.id],
+            onSuccess: (response) => {
+                const url = response && response.data && response.data.url;
+                if (url) {
+                    window.open(url, '_blank');
+                } else {
+                    Utils.showToast(this.getText('attachmentOpenNeedDesktop', '该类型附件需在电脑端打开，可先通过「同步数据」上传到云端'), 'warning');
+                }
+            },
+            onError: () => {
+                Utils.showToast(this.getText('attachmentOpenNeedDesktop', '该类型附件需在电脑端打开，可先通过「同步数据」上传到云端'), 'warning');
             }
         });
     }
